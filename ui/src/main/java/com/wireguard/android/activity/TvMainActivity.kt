@@ -47,32 +47,23 @@ import com.wireguard.android.databinding.TvTunnelListItemBinding
 import com.wireguard.android.model.ObservableTunnel
 import com.wireguard.android.util.ErrorMessages
 import com.wireguard.android.util.QuantityFormatter
+import com.wireguard.android.model.KeyedFile
 import com.wireguard.android.util.TunnelImporter
 import com.wireguard.android.util.UserKnobs
 import com.wireguard.android.util.applicationScope
+import com.wireguard.android.util.hasValidFilePicker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.provider.Settings
 import java.io.File
 
 class TvMainActivity : AppCompatActivity() {
     private val tunnelFileImportResultLauncher = registerForActivityResult(object : ActivityResultContracts.OpenDocument() {
         override fun createIntent(context: Context, input: Array<String>): Intent {
             val intent = super.createIntent(context, input)
-
-            /* AndroidTV now comes with stubs that do nothing but display a Toast less helpful than
-             * what we can do, so detect this and throw an exception that we can catch later. */
-            val activitiesToResolveIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
-            }
-            if (activitiesToResolveIntent.all {
-                    val name = it.activityInfo.packageName
-                    name.startsWith("com.google.android.tv.frameworkpackagestubs") || name.startsWith("com.android.tv.frameworkpackagestubs")
-                }) {
+            if (!intent.hasValidFilePicker(context)) {
                 throw ActivityNotFoundException()
             }
             return intent
@@ -194,33 +185,28 @@ class TvMainActivity : AppCompatActivity() {
         }
 
         binding.importButton.setOnClickListener {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                if (filesRoot.get()?.isEmpty() != false) {
-                    navigateTo(File("/"))
-                    runOnUiThread {
-                        binding.filesList.requestFocus()
-                    }
-                } else {
-                    files.clear()
-                    filesRoot.set("")
-                    runOnUiThread {
-                        binding.tunnelList.requestFocus()
-                    }
-                }
-            } else {
+            val openDocIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                type = "*/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+            }
+            if (openDocIntent.hasValidFilePicker(this)) {
                 try {
                     tunnelFileImportResultLauncher.launch(arrayOf("*/*"))
+                    return@setOnClickListener
                 } catch (_: Throwable) {
-                    MaterialAlertDialogBuilder(binding.root.context).setMessage(R.string.tv_no_file_picker).setCancelable(false)
-                        .setPositiveButton(android.R.string.ok) { _, _ ->
-                            try {
-                                startActivity(Intent(Intent.ACTION_VIEW).apply {
-                                    data = Uri.parse("https://play.google.com/store/apps/details?id=com.cxinventor.file.explorer")
-                                    setPackage("com.android.vending")
-                                })
-                            } catch (_: Throwable) {
-                            }
-                        }.show()
+                    // Fall back to built-in file browser
+                }
+            }
+            if (filesRoot.get()?.isEmpty() != false) {
+                navigateTo(Environment.getExternalStorageDirectory())
+                runOnUiThread {
+                    binding.filesList.requestFocus()
+                }
+            } else {
+                files.clear()
+                filesRoot.set("")
+                runOnUiThread {
+                    binding.tunnelList.requestFocus()
                 }
             }
         }
@@ -251,9 +237,33 @@ class TvMainActivity : AppCompatActivity() {
                 delay(1000)
             }
         }
+        handleIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VIEW) {
+            intent.data?.let { uri ->
+                lifecycleScope.launch {
+                    TunnelImporter.importTunnel(contentResolver, uri) {
+                        Toast.makeText(this@TvMainActivity, it, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
     }
 
     private var pendingNavigation: File? = null
+    private val manageStoragePermissionLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val to = pendingNavigation
+        if (to != null)
+            navigateTo(to)
+        pendingNavigation = null
+    }
     private val permissionRequestPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         val to = pendingNavigation
         if (it && to != null)
@@ -274,13 +284,16 @@ class TvMainActivity : AppCompatActivity() {
                 KeyedFile((StorageVolume::class.java.getMethod("getPathFile").invoke(volume) as File), volume.getDescription(this@TvMainActivity))
             }
         })
+        if (list.isEmpty()) {
+            list.add(KeyedFile(Environment.getExternalStorageDirectory(), "Internal Storage"))
+        }
         cachedRoots = list
         list
     }
 
-    private fun isBelowCachedRoots(maybeChild: File): Boolean {
-        val cachedRoots = cachedRoots ?: return true
-        for (root in cachedRoots) {
+    private suspend fun isBelowCachedRoots(maybeChild: File): Boolean {
+        val roots = makeStorageRoots()
+        for (root in roots) {
             if (maybeChild.canonicalPath.startsWith(root.file.canonicalPath))
                 return false
         }
@@ -288,8 +301,16 @@ class TvMainActivity : AppCompatActivity() {
     }
 
     private fun navigateTo(directory: File) {
-        require(Build.VERSION.SDK_INT < Build.VERSION_CODES.Q)
-
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+            pendingNavigation = directory
+            try {
+                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
+                manageStoragePermissionLauncher.launch(intent)
+                return
+            } catch (_: Throwable) {
+                // fall through to request READ_EXTERNAL_STORAGE
+            }
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             pendingNavigation = directory
             permissionRequestPermissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
@@ -330,8 +351,10 @@ class TvMainActivity : AppCompatActivity() {
                 }
                 newFiles
             }
-            if (newFiles?.isEmpty() != false)
+            if (newFiles == null || newFiles.isEmpty()) {
+                Toast.makeText(this@TvMainActivity, R.string.no_configs_error, Toast.LENGTH_SHORT).show()
                 return@launch
+            }
             files.clear()
             files.addAll(newFiles)
             filesRoot.set(directory.canonicalPath)
@@ -376,11 +399,6 @@ class TvMainActivity : AppCompatActivity() {
                 listItem.tunnelTransfer.text = ""
             }
         }
-    }
-
-    class KeyedFile(val file: File, private val forcedKey: String? = null) : Keyed<String> {
-        override val key: String
-            get() = forcedKey ?: if (file.isDirectory) "${file.name}/" else file.name
     }
 
     private class SlatedSpanSizeLookup(private val gridManager: GridLayoutManager) : SpanSizeLookup() {

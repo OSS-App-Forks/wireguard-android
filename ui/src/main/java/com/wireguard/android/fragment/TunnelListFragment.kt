@@ -32,11 +32,13 @@ import com.wireguard.android.activity.TunnelCreatorActivity
 import com.wireguard.android.databinding.ObservableKeyedRecyclerViewAdapter.RowConfigurationHandler
 import com.wireguard.android.databinding.TunnelListFragmentBinding
 import com.wireguard.android.databinding.TunnelListItemBinding
+import android.content.ActivityNotFoundException
 import com.wireguard.android.model.ObservableTunnel
 import com.wireguard.android.updater.SnackbarUpdateShower
 import com.wireguard.android.util.ErrorMessages
 import com.wireguard.android.util.QrCodeFromFileScanner
 import com.wireguard.android.util.TunnelImporter
+import com.wireguard.android.util.hasValidFilePicker
 import com.wireguard.android.widget.MultiselectableRelativeLayout
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -51,14 +53,22 @@ class TunnelListFragment : BaseFragment() {
     private var actionMode: ActionMode? = null
     private var backPressedCallback: OnBackPressedCallback? = null
     private var binding: TunnelListFragmentBinding? = null
-    private val tunnelFileImportResultLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { data ->
+    private val tunnelFileImportResultLauncher = registerForActivityResult(object : ActivityResultContracts.OpenDocument() {
+        override fun createIntent(context: android.content.Context, input: Array<String>): Intent {
+            val intent = super.createIntent(context, input)
+            if (!intent.hasValidFilePicker(context)) {
+                throw ActivityNotFoundException()
+            }
+            return intent
+        }
+    }) { data ->
         if (data == null) return@registerForActivityResult
         val activity = activity ?: return@registerForActivityResult
         val contentResolver = activity.contentResolver ?: return@registerForActivityResult
         activity.lifecycleScope.launch {
             if (QrCodeFromFileScanner.validContentType(contentResolver, data)) {
                 try {
-                    val qrCodeFromFileScanner = QrCodeFromFileScanner(contentResolver, QRCodeReader())
+                    val qrCodeFromFileScanner = QrCodeFromFileScanner(contentResolver, com.google.zxing.qrcode.QRCodeReader())
                     val result = qrCodeFromFileScanner.scan(data)
                     TunnelImporter.importTunnel(parentFragmentManager, result.text) { showSnackbar(it) }
                 } catch (e: Exception) {
@@ -111,7 +121,11 @@ class TunnelListFragment : BaseFragment() {
                         }
 
                         AddTunnelsSheet.REQUEST_IMPORT -> {
-                            tunnelFileImportResultLauncher.launch("*/*")
+                            try {
+                                tunnelFileImportResultLauncher.launch(arrayOf("*/*"))
+                            } catch (_: Throwable) {
+                                FilePickerDialogFragment.show(childFragmentManager)
+                            }
                         }
 
                         AddTunnelsSheet.REQUEST_SCAN -> {
