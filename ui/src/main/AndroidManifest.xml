@@ -199,5 +199,15 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+
+        <!--
+          ~ Android TV apps declare LEANBACK_LAUNCHER rather than LAUNCHER. Without this second
+          ~ query they are hidden by Android 11+ package visibility filtering, so they never
+          ~ appear in the excluded/included application selector.
+          -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+        </intent>
     </queries>
 </manifest>
