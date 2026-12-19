@@ -10,9 +10,11 @@
 Thumbs.db
 build/
 *.apk
+*.idsig
 *.class
 *.dex
 *.iml
 *.jks
+*.p12
 gradlew.bat
 maint/
