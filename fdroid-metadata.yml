@@ -1,0 +1,11 @@
+Categories:
+  - Connectivity
+License: Apache-2.0
+WebSite: https://github.com/WireGuard/wireguard-android
+SourceCode: https://github.com/WireGuard/wireguard-android
+
+AutoName: WireGuard
+Name: WireGuard
+Summary: Fast, modern, secure VPN tunnel
+Description: |
+  Custom fork build of WireGuard for Android distributed via a private F-Droid repository.
